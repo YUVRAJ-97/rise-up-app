@@ -1,24 +1,25 @@
 {
-  "id": "/rise-up-app/",
-  "name": "RISE UP",
-  "short_name": "RISE UP",
-  "description": "Plan Tonight. Conquer Tomorrow.",
-  "start_url": "./index.html",
-  "scope": "./",
-  "display": "standalone",
-  "orientation": "portrait",
-  "background_color": "#101010",
-  "theme_color": "#101010",
-  "icons": [
-    {
-      "src": "icons/icon-192.png",
-      "sizes": "192x192",
-      "type": "image/png"
-    },
-    {
-      "src": "icons/icon-512.png",
-      "sizes": "512x512",
-      "type": "image/png"
-    }
-  ]
+"name": "RISE UP",
+"short_name": "RISE UP",
+"description": "Plan Tonight. Conquer Tomorrow.",
+"start_url": "./",
+"scope": "./",
+"display": "standalone",
+"orientation": "portrait",
+"background_color": "#101010",
+"theme_color": "#101010",
+"icons": [
+{
+"src": "./icon-192.png",
+"sizes": "192x192",
+"type": "image/png",
+"purpose": "any"
+},
+{
+"src": "./icon-512.png",
+"sizes": "512x512",
+"type": "image/png",
+"purpose": "any"
+}
+]
 }
