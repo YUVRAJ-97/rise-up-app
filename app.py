@@ -286,20 +286,15 @@ if st.session_state.user_id is None:
     left, right = st.columns([1.08, 0.92], gap="large")
 
     with left:
-        st.markdown("""
-        <div class="ru-stairs">
-          <div class="ru-kicker">SMALL STEPS. BIG DESTINATIONS.</div>
-          <div style="font-size:1.65rem;font-weight:800;color:white;max-width:360px;line-height:1.2;margin-top:14px">
-            EVERY STEP TAKES YOU CLOSER TO SUCCESS.
-          </div>
-          <div style="color:#fef3c7;margin-top:10px">Build discipline. Keep climbing. Become your best.</div>
-          <div class="stair-art">
-            <div class="stair s1"></div><div class="stair s2"></div>
-            <div class="stair s3"></div><div class="stair s4"></div>
-            <div class="stair s5"></div><div class="climber">🧗</div>
-          </div>
-        </div>
-        """, unsafe_allow_html=True)
+        image_path = Path(__file__).resolve().parent / "rise_up_login_art.png"
+
+    if image_path.exists():
+        st.image(
+            str(image_path),
+            use_container_width=True
+        )
+    else:
+        st.warning("Login image not found.")
 
     with right:
         st.markdown('<div class="ru-login">', unsafe_allow_html=True)
