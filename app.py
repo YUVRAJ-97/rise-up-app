@@ -287,7 +287,7 @@ if st.session_state.user_id is None:
     
     with left:
         
-        image_path = Path(__file__).resolve().parent / "rise_up_login_art.png"
+        image_path = Path(__file__).resolve().parent / "rise_up login_art.png.jpeg"
         
         if image_path.exists():
             
