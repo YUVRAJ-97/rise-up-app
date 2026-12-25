@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import secrets
 
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 
@@ -23,19 +23,17 @@ st.set_page_config(
 
 
 # ==========================================
-# DATABASE CONNECTION
+# DATABASE CONNECTION & PERSISTENT SESSION
 # ==========================================
 
-DB_PATH = Path(__file__).resolve().parent / "rise_up.db"
+BASE_DIR = Path(__file__).resolve().parent
+DB_PATH = BASE_DIR / "rise_up.db"
+LOCAL_SESSION_FILE = BASE_DIR / ".rise_up_session_token"
 
 
 def get_connection():
     return sqlite3.connect(DB_PATH)
 
-
-# ==========================================
-# DATABASE INITIALIZATION
-# ==========================================
 
 def init_database():
 
@@ -60,6 +58,16 @@ def init_database():
             points INTEGER NOT NULL,
             done INTEGER DEFAULT 0,
             target_date TEXT
+        )
+    """)
+
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS user_sessions (
+            token TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            last_used_at TEXT NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES users(id)
         )
     """)
 
@@ -92,6 +100,90 @@ def init_database():
 
 
 init_database()
+
+
+def execute_query(query, params=()):
+
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute(query, params)
+    result = cur.fetchall()
+    conn.commit()
+    conn.close()
+    return result
+
+
+def write_local_session_token(token: str | None):
+    try:
+        if token:
+            LOCAL_SESSION_FILE.write_text(token, encoding="utf-8")
+        elif LOCAL_SESSION_FILE.exists():
+            LOCAL_SESSION_FILE.unlink()
+    except OSError:
+        pass
+
+
+def read_local_session_token() -> str | None:
+    try:
+        if LOCAL_SESSION_FILE.exists():
+            val = LOCAL_SESSION_FILE.read_text(encoding="utf-8").strip()
+            return val or None
+    except OSError:
+        pass
+    return None
+
+
+def create_persistent_session(user_id: int) -> str:
+    token = secrets.token_urlsafe(32)
+    now = datetime.utcnow().isoformat()
+    execute_query(
+        """
+        INSERT INTO user_sessions (token, user_id, created_at, last_used_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        (token, user_id, now, now)
+    )
+    st.query_params["session"] = token
+    write_local_session_token(token)
+    return token
+
+
+def restore_session_from_token(token: str | None):
+    if not token:
+        return None
+    rows = execute_query(
+        """
+        SELECT s.user_id, u.full_name
+        FROM user_sessions s
+        JOIN users u ON u.id = s.user_id
+        WHERE s.token = ?
+        """,
+        (token,)
+    )
+    if not rows:
+        return None
+
+    user_id, full_name = rows[0]
+    execute_query(
+        """
+        UPDATE user_sessions
+        SET last_used_at = ?
+        WHERE token = ?
+        """,
+        (datetime.utcnow().isoformat(), token)
+    )
+    return user_id, full_name
+
+
+def revoke_persistent_session(token: str | None):
+    if token:
+        execute_query(
+            "DELETE FROM user_sessions WHERE token = ?",
+            (token,)
+        )
+    if "session" in st.query_params:
+        del st.query_params["session"]
+    write_local_session_token(None)
 
 
 # ==========================================
@@ -127,7 +219,7 @@ def verify_password(password, salt, saved_hash):
 
 
 # ==========================================
-# SESSION INITIALIZATION
+# SESSION INITIALIZATION (PERSISTENT)
 # ==========================================
 
 if "user_id" not in st.session_state:
@@ -135,6 +227,24 @@ if "user_id" not in st.session_state:
 
 if "user_name" not in st.session_state:
     st.session_state.user_name = None
+
+if "session_token" not in st.session_state:
+    st.session_state.session_token = None
+
+if st.session_state.user_id is None:
+    query_token = st.query_params.get("session")
+    if isinstance(query_token, list):
+        query_token = query_token[0] if query_token else None
+
+    candidate_token = query_token or read_local_session_token()
+    restored = restore_session_from_token(candidate_token)
+    if restored:
+        restored_id, restored_name = restored
+        st.session_state.user_id = restored_id
+        st.session_state.user_name = restored_name
+        st.session_state.session_token = candidate_token
+        if not query_token:
+            st.query_params["session"] = candidate_token
 
 
 # ==========================================
@@ -396,6 +506,7 @@ def login_user(email, password):
 
             st.session_state.user_id = user_id
             st.session_state.user_name = name
+            st.session_state.session_token = create_persistent_session(user_id)
 
             return True
 
@@ -408,8 +519,10 @@ def login_user(email, password):
 
 def logout():
 
+    revoke_persistent_session(st.session_state.get("session_token"))
     st.session_state.user_id = None
     st.session_state.user_name = None
+    st.session_state.session_token = None
 
     st.rerun()
 
@@ -615,25 +728,26 @@ with st.sidebar:
 
     st.divider()
 
-    st.success("You are logged in.")
+    st.success("Stay signed in enabled.")
 
     if st.button("🚪 Logout"):
         logout()
 
 
 # ==========================================
-# DATABASE HELPER
+# CHECKBOX CALLBACK
 # ==========================================
 
-def execute_query(query, params=()):
-
-    conn = get_connection()
-    cur = conn.cursor()
-    cur.execute(query, params)
-    result = cur.fetchall()
-    conn.commit()
-    conn.close()
-    return result
+def toggle_target_done(task_id: int, uid: int, state_key: str):
+    new_done = int(bool(st.session_state.get(state_key, False)))
+    execute_query(
+        """
+        UPDATE targets
+        SET done = ?
+        WHERE id = ? AND user_id = ?
+        """,
+        (new_done, task_id, uid)
+    )
 
 
 # ==========================================
@@ -702,23 +816,20 @@ if tasks:
 
     for task_id, name, points, saved_done in tasks:
 
+        checkbox_key = f"task_{task_id}"
+        if checkbox_key not in st.session_state:
+            st.session_state[checkbox_key] = bool(saved_done)
+
         total += points
         col1, col2, col3 = st.columns([5, 1, 1])
 
         with col1:
             done = st.checkbox(
                 f"{name} ({points} points)",
-                value=bool(saved_done),
-                key=f"task_{task_id}"
+                key=checkbox_key,
+                on_change=toggle_target_done,
+                args=(task_id, user_id, checkbox_key)
             )
-
-        if int(done) != saved_done:
-            execute_query("""
-                UPDATE targets
-                SET done = ?
-                WHERE id = ? AND user_id = ?
-            """, (int(done), task_id, user_id))
-            st.rerun()
 
         with col2:
             with st.popover("✏️ Edit"):
@@ -726,19 +837,27 @@ if tasks:
                     new_name = st.text_input("Target name", value=name)
                     new_points = st.number_input("Points", min_value=1, value=int(points))
                     if st.form_submit_button("Save Changes"):
-                        execute_query("""
+                        execute_query(
+                            """
                             UPDATE targets
                             SET name = ?, points = ?
                             WHERE id = ? AND user_id = ?
-                        """, (new_name, new_points, task_id, user_id))
+                            """,
+                            (new_name, new_points, task_id, user_id)
+                        )
+                        st.session_state[checkbox_key] = bool(saved_done)
                         st.rerun()
 
         with col3:
             if st.button("🗑️", key=f"delete_{task_id}"):
-                execute_query("""
+                execute_query(
+                    """
                     DELETE FROM targets
                     WHERE id = ? AND user_id = ?
-                """, (task_id, user_id))
+                    """,
+                    (task_id, user_id)
+                )
+                st.session_state.pop(checkbox_key, None)
                 st.rerun()
 
         if done:
