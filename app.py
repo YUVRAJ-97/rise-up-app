@@ -285,17 +285,20 @@ if st.session_state.user_id is None:
     st.write("")
     left, right = st.columns([1.08, 0.92], gap="large")
 
-    with left:
-        image_path = Path(__file__).resolve().parent / "rise_up_login_art.png"
+   with left:
+
+    image_path = Path(__file__).resolve().parent / "rise_up_login_art.png"
 
     if image_path.exists():
+
         st.image(
             str(image_path),
             use_container_width=True
         )
-    else:
-        st.warning("Login image not found.")
 
+    else:
+
+        st.warning("Login image not found. Please check the image file.")
     with right:
         st.markdown('<div class="ru-login">', unsafe_allow_html=True)
         st.markdown('<div class="ru-login-title">Welcome to your next level</div>', unsafe_allow_html=True)
