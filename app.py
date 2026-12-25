@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import secrets
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 
@@ -408,6 +408,24 @@ div[data-testid="stProgress"] > div > div > div > div {
     background: linear-gradient(90deg, #22c55e 0%, #06b6d4 100%) !important;
 }
 
+/* NIGHTLY WORKFLOW BOXES */
+.workflow-panel {
+    background: #131c36;
+    border: 1px solid #334155;
+    border-radius: 14px;
+    padding: 16px 18px;
+    margin-bottom: 12px;
+}
+
+.tomorrow-chip {
+    background: #1e293b;
+    border-left: 4px solid #fbbf24;
+    padding: 8px 12px;
+    border-radius: 8px;
+    margin-bottom: 8px;
+    color: #f8fafc;
+}
+
 /* FOOTER */
 .footer-box {
     text-align: center;
@@ -703,7 +721,9 @@ user_id = st.session_state.user_id
 user_name = st.session_state.user_name
 
 today = date.today()
+tomorrow = today + timedelta(days=1)
 today_string = today.isoformat()
+tomorrow_string = tomorrow.isoformat()
 
 
 # ==========================================
@@ -725,6 +745,7 @@ with st.sidebar:
     )
 
     st.write(f"📅 **Today:** {today.strftime('%d %B %Y')}")
+    st.write(f"🌙 **Planning For:** {tomorrow.strftime('%d %B %Y')}")
 
     st.divider()
 
@@ -751,20 +772,106 @@ def toggle_target_done(task_id: int, uid: int, state_key: str):
 
 
 # ==========================================
-# DAILY TARGETS
+# NIGHTLY WORKFLOW: REVIEW TODAY + PLAN TOMORROW
 # ==========================================
 
-st.markdown('<span class="section-pill pill-cyan">Action Center</span>', unsafe_allow_html=True)
-st.header("🎯 Plan Your Targets")
+st.markdown('<span class="section-pill pill-emerald">Nightly Routine</span>', unsafe_allow_html=True)
+st.header("🌙 Check Today's Targets & Plan Tomorrow")
+st.caption(
+    f"Review what you finished for **{today.strftime('%d %B %Y')}** and simultaneously add targets for **{tomorrow.strftime('%d %B %Y')}**."
+)
 
-with st.form("target_form", clear_on_submit=True):
+review_col, plan_col = st.columns([1.2, 1], gap="large")
 
-    fcol1, fcol2 = st.columns([3, 1])
+# ------------------------------------------
+# LEFT: TODAY'S TARGETS (CHECKBOX REVIEW)
+# ------------------------------------------
+with review_col:
 
-    with fcol1:
-        target = st.text_input("Enter your target")
+    st.subheader(f"📋 Today's Targets ({today.strftime('%d %b')})")
 
-    with fcol2:
+    tasks = execute_query("""
+        SELECT id, name, points, done
+        FROM targets
+        WHERE target_date = ?
+        AND user_id = ?
+        ORDER BY id
+    """, (today_string, user_id))
+
+    total = 0
+    earned = 0
+    completed = 0
+
+    if tasks:
+
+        for task_id, name, points, saved_done in tasks:
+
+            checkbox_key = f"task_{task_id}"
+            if checkbox_key not in st.session_state:
+                st.session_state[checkbox_key] = bool(saved_done)
+
+            total += points
+            col1, col2, col3 = st.columns([5, 1.2, 1])
+
+            with col1:
+                done = st.checkbox(
+                    f"{name} ({points} points)",
+                    key=checkbox_key,
+                    on_change=toggle_target_done,
+                    args=(task_id, user_id, checkbox_key)
+                )
+
+            with col2:
+                with st.popover("✏️ Edit"):
+                    with st.form(f"edit_{task_id}"):
+                        new_name = st.text_input("Target name", value=name)
+                        new_points = st.number_input("Points", min_value=1, value=int(points))
+                        if st.form_submit_button("Save Changes"):
+                            execute_query(
+                                """
+                                UPDATE targets
+                                SET name = ?, points = ?
+                                WHERE id = ? AND user_id = ?
+                                """,
+                                (new_name, new_points, task_id, user_id)
+                            )
+                            st.session_state[checkbox_key] = bool(saved_done)
+                            st.rerun()
+
+            with col3:
+                if st.button("🗑️", key=f"delete_{task_id}"):
+                    execute_query(
+                        """
+                        DELETE FROM targets
+                        WHERE id = ? AND user_id = ?
+                        """,
+                        (task_id, user_id)
+                    )
+                    st.session_state.pop(checkbox_key, None)
+                    st.rerun()
+
+            if done:
+                earned += points
+                completed += 1
+
+    else:
+
+        st.info("No targets scheduled for today yet. Add targets for tomorrow on the right!")
+
+# ------------------------------------------
+# RIGHT: PLAN TARGETS FOR TOMORROW
+# ------------------------------------------
+with plan_col:
+
+    st.subheader(f"🎯 Plan for Tomorrow ({tomorrow.strftime('%d %b')})")
+
+    with st.form("target_form", clear_on_submit=True):
+
+        target = st.text_input(
+            f"Target for {tomorrow.strftime('%d %B %Y')}",
+            placeholder="e.g., Revise notes & solve 20 problems"
+        )
+
         points = st.number_input(
             "Assign points",
             min_value=1,
@@ -772,101 +879,47 @@ with st.form("target_form", clear_on_submit=True):
             value=10
         )
 
-    add = st.form_submit_button("➕ Add Target")
+        add = st.form_submit_button("➕ Add Target for Tomorrow")
 
-    if add:
-        if target.strip():
-            conn = get_connection()
-            cur = conn.cursor()
-            cur.execute("""
-                INSERT INTO targets
-                (name, points, done, target_date, user_id)
-                VALUES (?, ?, 0, ?, ?)
-            """, (target.strip(), int(points), today_string, user_id))
-            conn.commit()
-            conn.close()
-            st.success("Target saved successfully!")
-            st.rerun()
-        else:
-            st.warning("Please enter a target.")
-
-
-# ==========================================
-# TODAY'S TARGETS
-# ==========================================
-
-st.divider()
-
-st.markdown('<span class="section-pill pill-emerald">Daily Checklist</span>', unsafe_allow_html=True)
-st.header("📋 Today's Targets")
-
-tasks = execute_query("""
-    SELECT id, name, points, done
-    FROM targets
-    WHERE target_date = ?
-    AND user_id = ?
-    ORDER BY id
-""", (today_string, user_id))
-
-total = 0
-earned = 0
-completed = 0
-
-if tasks:
-
-    for task_id, name, points, saved_done in tasks:
-
-        checkbox_key = f"task_{task_id}"
-        if checkbox_key not in st.session_state:
-            st.session_state[checkbox_key] = bool(saved_done)
-
-        total += points
-        col1, col2, col3 = st.columns([5, 1, 1])
-
-        with col1:
-            done = st.checkbox(
-                f"{name} ({points} points)",
-                key=checkbox_key,
-                on_change=toggle_target_done,
-                args=(task_id, user_id, checkbox_key)
-            )
-
-        with col2:
-            with st.popover("✏️ Edit"):
-                with st.form(f"edit_{task_id}"):
-                    new_name = st.text_input("Target name", value=name)
-                    new_points = st.number_input("Points", min_value=1, value=int(points))
-                    if st.form_submit_button("Save Changes"):
-                        execute_query(
-                            """
-                            UPDATE targets
-                            SET name = ?, points = ?
-                            WHERE id = ? AND user_id = ?
-                            """,
-                            (new_name, new_points, task_id, user_id)
-                        )
-                        st.session_state[checkbox_key] = bool(saved_done)
-                        st.rerun()
-
-        with col3:
-            if st.button("🗑️", key=f"delete_{task_id}"):
+        if add:
+            if target.strip():
                 execute_query(
                     """
-                    DELETE FROM targets
-                    WHERE id = ? AND user_id = ?
+                    INSERT INTO targets
+                    (name, points, done, target_date, user_id)
+                    VALUES (?, ?, 0, ?, ?)
                     """,
-                    (task_id, user_id)
+                    (target.strip(), int(points), tomorrow_string, user_id)
                 )
-                st.session_state.pop(checkbox_key, None)
+                st.success(f"Saved for {tomorrow.strftime('%d %b %Y')}!")
                 st.rerun()
+            else:
+                st.warning("Please enter a target.")
 
-        if done:
-            earned += points
-            completed += 1
+    tomorrow_tasks = execute_query("""
+        SELECT id, name, points
+        FROM targets
+        WHERE target_date = ?
+        AND user_id = ?
+        ORDER BY id
+    """, (tomorrow_string, user_id))
 
-else:
-
-    st.info("No targets added today. Start your journey!")
+    if tomorrow_tasks:
+        st.markdown(f"**Queued for Tomorrow ({len(tomorrow_tasks)}):**")
+        for t_id, t_name, t_points in tomorrow_tasks:
+            t_col1, t_col2 = st.columns([5, 1])
+            with t_col1:
+                st.markdown(
+                    f'<div class="tomorrow-chip">🌙 <strong>{t_name}</strong> ({t_points} pts)</div>',
+                    unsafe_allow_html=True
+                )
+            with t_col2:
+                if st.button("🗑️", key=f"del_tmw_{t_id}"):
+                    execute_query(
+                        "DELETE FROM targets WHERE id = ? AND user_id = ?",
+                        (t_id, user_id)
+                    )
+                    st.rerun()
 
 
 # ==========================================
