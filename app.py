@@ -284,21 +284,23 @@ if st.session_state.user_id is None:
     hero()
     st.write("")
     left, right = st.columns([1.08, 0.92], gap="large")
-    
+
     with left:
-        
-        image_path = Path(__file__).resolve().parent / "rise_up login_art.png..jpeg"
-        
-        if image_path.exists():
-            
-            st.image(
-                str(image_path),
-                use_container_width=True
-            )
-        
-        else:
-            
-            st.warning("Login image not found. Please check the image file.")
+        st.markdown("""
+        <div class="ru-stairs">
+          <div class="ru-kicker">SMALL STEPS. BIG DESTINATIONS.</div>
+          <div style="font-size:1.65rem;font-weight:800;color:white;max-width:360px;line-height:1.2;margin-top:14px">
+            EVERY STEP TAKES YOU CLOSER TO SUCCESS.
+          </div>
+          <div style="color:#fef3c7;margin-top:10px">Build discipline. Keep climbing. Become your best.</div>
+          <div class="stair-art">
+            <div class="stair s1"></div><div class="stair s2"></div>
+            <div class="stair s3"></div><div class="stair s4"></div>
+            <div class="stair s5"></div><div class="climber">🧗</div>
+          </div>
+        </div>
+        """, unsafe_allow_html=True)
+
     with right:
         st.markdown('<div class="ru-login">', unsafe_allow_html=True)
         st.markdown('<div class="ru-login-title">Welcome to your next level</div>', unsafe_allow_html=True)
@@ -364,6 +366,19 @@ def execute(sql, params=()):
 
 # ------------------------- Sidebar navigation -------------------------
 
+NAV_PAGES = [
+    "🏠 Overview", "🎯 Daily Targets", "📅 Calendar History",
+    "📊 Monthly Report", "📈 Yearly Report", "📚 Complete History",
+]
+
+# Apply requests from Overview quick-action buttons BEFORE creating the widget.
+# Streamlit widget state must be set before the widget is instantiated in a run.
+if "ru_navigation" not in st.session_state:
+    st.session_state["ru_navigation"] = "🏠 Overview"
+_pending_page = st.session_state.pop("nav_override", None)
+if _pending_page in NAV_PAGES:
+    st.session_state["ru_navigation"] = _pending_page
+
 with st.sidebar:
     st.markdown("## 🚀 RISE UP")
     st.caption("PLAN TONIGHT. CONQUER TOMORROW.")
@@ -371,8 +386,8 @@ with st.sidebar:
     st.divider()
     page = st.radio(
         "NAVIGATION",
-        ["🏠 Overview", "🎯 Daily Targets", "📅 Calendar History",
-         "📊 Monthly Report", "📈 Yearly Report", "📚 Complete History"],
+        NAV_PAGES,
+        key="ru_navigation",
         label_visibility="visible",
     )
     st.divider()
@@ -463,12 +478,12 @@ if page == "🏠 Overview":
     with quick1:
         st.write("Ready to set today's priorities?")
         if st.button("🎯 Go to Daily Targets", use_container_width=True):
-            st.session_state["nav_override"] = "🎯 Daily Targets"
+            st.session_state["ru_navigation"] = "🎯 Daily Targets"
             st.rerun()
     with quick2:
         st.write("Review how far you have come.")
         if st.button("📚 View Complete History", use_container_width=True):
-            st.session_state["nav_override"] = "📚 Complete History"
+            st.session_state["ru_navigation"] = "📚 Complete History"
             st.rerun()
 
 
@@ -650,8 +665,7 @@ elif page == "📈 Yearly Report":
             lambda g: pd.Series({
                 "Total points": g["points"].sum(),
                 "Earned points": g.loc[g["done"] == 1, "points"].sum(),
-            }),
-            include_groups=False,
+            })
         ).reset_index()
         monthly["Month"] = monthly["month"].apply(lambda m: calendar.month_abbr[int(m)])
         st.subheader("Month-wise performance")
