@@ -8,7 +8,7 @@
 "orientation": "portrait",
 "background_color": "#101010",
 "theme_color": "#101010",
-"launchericons": [
+"icons": [
 {
 "src": "./launchericon-192.png",
 "sizes": "192x192",
