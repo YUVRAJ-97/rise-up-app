@@ -153,16 +153,39 @@ STORAGE_KEY = "rise_up_session_token"
 
 
 def _set_device_auth_storage(token):
-    """Writes a long-lived cookie + localStorage entry on top-level window if accessible."""
+    """Writes token to browser cookie + localStorage + URL query param."""
     if token:
-        js_action = f"""
-            document.cookie = "{COOKIE_NAME}=" + encodeURIComponent({token!r}) + "; max-age=315360000; path=/; SameSite=Lax";
-            try {{ targetWin.localStorage.setItem("{STORAGE_KEY}", {token!r}); }} catch (e) {{}}
+        js_body = f"""
+            const tok = {token!r};
+            try {{
+                document.cookie = "{COOKIE_NAME}=" + encodeURIComponent(tok) + "; max-age=315360000; path=/; SameSite=Lax";
+            }} catch (e) {{}}
+            try {{
+                targetWin.localStorage.setItem("{STORAGE_KEY}", tok);
+            }} catch (e) {{}}
+            try {{
+                const url = new URL(targetWin.location.href);
+                if (url.searchParams.get("session") !== tok) {{
+                    url.searchParams.set("session", tok);
+                    targetWin.history.replaceState({{}}, "", url.toString());
+                }}
+            }} catch (e) {{}}
         """
     else:
-        js_action = f"""
-            document.cookie = "{COOKIE_NAME}=; max-age=0; path=/; SameSite=Lax";
-            try {{ targetWin.localStorage.removeItem("{STORAGE_KEY}"); }} catch (e) {{}}
+        js_body = f"""
+            try {{
+                document.cookie = "{COOKIE_NAME}=; max-age=0; path=/; SameSite=Lax";
+            }} catch (e) {{}}
+            try {{
+                targetWin.localStorage.removeItem("{STORAGE_KEY}");
+            }} catch (e) {{}}
+            try {{
+                const url = new URL(targetWin.location.href);
+                if (url.searchParams.has("session")) {{
+                    url.searchParams.delete("session");
+                    targetWin.history.replaceState({{}}, "", url.toString());
+                }}
+            }} catch (e) {{}}
         """
 
     components.html(
@@ -174,8 +197,39 @@ def _set_device_auth_storage(token):
                 try {{
                     if (!targetWin || !targetWin.document) continue;
                     const document = targetWin.document;
-                    {js_action}
+                    {js_body}
                     break;
+                }} catch (e) {{}}
+            }}
+        }})();
+        </script>
+        """,
+        height=0,
+    )
+
+
+def _inject_localstorage_restore_script():
+    """On refresh/reopen, if ?session= is missing, pull from localStorage and reload once with ?session=."""
+    if st.session_state.get("_ls_restore_attempted"):
+        return
+    st.session_state["_ls_restore_attempted"] = True
+
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            const key = "{STORAGE_KEY}";
+            const targets = [window.parent, window.top, window];
+            for (const targetWin of targets) {{
+                try {{
+                    if (!targetWin || !targetWin.localStorage || !targetWin.location) continue;
+                    const saved = targetWin.localStorage.getItem(key);
+                    const url = new URL(targetWin.location.href);
+                    if (saved && url.searchParams.get("session") !== saved) {{
+                        url.searchParams.set("session", saved);
+                        targetWin.location.replace(url.toString());
+                        break;
+                    }}
                 }} catch (e) {{}}
             }}
         }})();
@@ -198,22 +252,22 @@ def create_persistent_session(user_id):
     conn.close()
 
     st.session_state.session_token = token
+    st.session_state["_ls_restore_attempted"] = False
     st.query_params["session"] = token
     _set_device_auth_storage(token)
     return token
 
 
 def restore_persistent_session():
-    # 1. Check browser cookies (Streamlit 1.37+ native cookie access)
-    token = None
-    try:
-        token = st.context.cookies.get(COOKIE_NAME)
-    except Exception:
-        token = None
+    # 1. Check URL query param first (survives refresh when attached)
+    token = st.query_params.get("session")
 
-    # 2. Fallback to query param
+    # 2. Check native Streamlit cookies
     if not token:
-        token = st.query_params.get("session")
+        try:
+            token = st.context.cookies.get(COOKIE_NAME)
+        except Exception:
+            token = None
 
     if not token:
         return None
@@ -256,6 +310,7 @@ def revoke_persistent_session():
         pass
 
     st.session_state.session_token = None
+    st.session_state["_ls_restore_attempted"] = False
     _set_device_auth_storage(None)
 
 
@@ -443,6 +498,8 @@ def logout():
 # ==========================================
 
 if st.session_state.user_id is None:
+
+    _inject_localstorage_restore_script()
 
     st.markdown(
         "<h2 style='text-align:center;'>Welcome to RISE UP</h2>",
