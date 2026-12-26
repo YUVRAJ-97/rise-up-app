@@ -1,4 +1,5 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import sqlite3
 import pandas as pd
 import hashlib
@@ -136,6 +137,79 @@ def verify_password(password, salt, saved_hash):
 
 
 # ==========================================
+# DEVICE LOCALSTORAGE SESSION BRIDGE
+# ==========================================
+
+STORAGE_KEY = "rise_up_session_token"
+
+
+def sync_token_to_device(token):
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            try {{
+                const key = "{STORAGE_KEY}";
+                const token = {token!r};
+                const parentWin = window.parent || window;
+                if (token) {{
+                    parentWin.localStorage.setItem(key, token);
+                    const url = new URL(parentWin.location.href);
+                    if (url.searchParams.get("session") !== token) {{
+                        url.searchParams.set("session", token);
+                        parentWin.history.replaceState({{}}, "", url.toString());
+                    }}
+                }} else {{
+                    parentWin.localStorage.removeItem(key);
+                    const url = new URL(parentWin.location.href);
+                    if (url.searchParams.has("session")) {{
+                        url.searchParams.delete("session");
+                        parentWin.history.replaceState({{}}, "", url.toString());
+                    }}
+                }}
+            }} catch (e) {{}}
+        }})();
+        </script>
+        """,
+        height=0,
+    )
+
+
+def bootstrap_device_session():
+    """
+    On cold app reopen, if ?session= is missing from the URL,
+    read it from device localStorage and reload once with ?session=.
+    """
+    if st.query_params.get("session"):
+        return
+
+    if st.session_state.get("_checked_local_storage"):
+        return
+
+    st.session_state["_checked_local_storage"] = True
+
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            try {{
+                const key = "{STORAGE_KEY}";
+                const parentWin = window.parent || window;
+                const saved = parentWin.localStorage.getItem(key);
+                const url = new URL(parentWin.location.href);
+                if (saved && url.searchParams.get("session") !== saved) {{
+                    url.searchParams.set("session", saved);
+                    parentWin.location.replace(url.toString());
+                }}
+            }} catch (e) {{}}
+        }})();
+        </script>
+        """,
+        height=0,
+    )
+
+
+# ==========================================
 # PERSISTENT SESSION HELPERS
 # ==========================================
 
@@ -150,6 +224,7 @@ def create_persistent_session(user_id):
     conn.commit()
     conn.close()
     st.query_params["session"] = token
+    st.session_state.session_token = token
     return token
 
 
@@ -168,21 +243,25 @@ def restore_persistent_session():
     """, (token,))
     row = cur.fetchone()
     conn.close()
+    if row:
+        st.session_state.session_token = token
     return row
 
 
 def revoke_persistent_session():
-    token = st.query_params.get("session")
+    token = st.query_params.get("session") or st.session_state.get("session_token")
     if token:
         conn = get_connection()
         cur = conn.cursor()
         cur.execute("DELETE FROM auth_sessions WHERE token = ?", (token,))
         conn.commit()
         conn.close()
-        try:
-            del st.query_params["session"]
-        except KeyError:
-            pass
+    try:
+        del st.query_params["session"]
+    except KeyError:
+        pass
+    st.session_state.session_token = None
+    st.session_state._checked_local_storage = False
 
 
 # ==========================================
@@ -195,7 +274,11 @@ if "user_id" not in st.session_state:
 if "user_name" not in st.session_state:
     st.session_state.user_name = None
 
+if "session_token" not in st.session_state:
+    st.session_state.session_token = None
+
 if st.session_state.user_id is None:
+    bootstrap_device_session()
     restored = restore_persistent_session()
     if restored:
         st.session_state.user_id, st.session_state.user_name = restored
@@ -300,13 +383,13 @@ def register_user(name, email, password):
         conn.commit()
         conn.close()
 
-        return True, "Account created successfully!"
+        return True, "Account created successfully!", user_id
 
     except sqlite3.IntegrityError:
 
         conn.close()
 
-        return False, "This email is already registered."
+        return False, "This email is already registered.", None
 
 
 # ==========================================
@@ -357,6 +440,7 @@ def logout():
     revoke_persistent_session()
     st.session_state.user_id = None
     st.session_state.user_name = None
+    sync_token_to_device(None)
 
     st.rerun()
 
@@ -473,7 +557,7 @@ if st.session_state.user_id is None:
 
                 else:
 
-                    success, message = register_user(
+                    success, message, new_user_id = register_user(
                         name,
                         email,
                         password
@@ -481,17 +565,22 @@ if st.session_state.user_id is None:
 
                     if success:
 
-                        st.success(message)
+                        st.session_state.user_id = new_user_id
+                        st.session_state.user_name = name.strip()
+                        create_persistent_session(new_user_id)
 
-                        st.info(
-                            "You can now log in using your account."
-                        )
+                        st.success(message)
+                        st.rerun()
 
                     else:
 
                         st.error(message)
 
     st.stop()
+
+
+# Keep device localStorage + URL synced whenever logged in.
+sync_token_to_device(st.session_state.session_token)
 
 
 # ==========================================
