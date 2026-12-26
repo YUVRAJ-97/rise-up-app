@@ -58,9 +58,17 @@ def init_database():
             token TEXT PRIMARY KEY,
             user_id INTEGER NOT NULL,
             created_at TEXT NOT NULL,
+            active INTEGER DEFAULT 1,
             FOREIGN KEY (user_id) REFERENCES users (id)
         )
     """)
+
+    session_cols = [
+        row[1]
+        for row in cur.execute("PRAGMA table_info(auth_sessions)").fetchall()
+    ]
+    if "active" not in session_cols:
+        cur.execute("ALTER TABLE auth_sessions ADD COLUMN active INTEGER DEFAULT 1")
 
     cur.execute("""
         CREATE TABLE IF NOT EXISTS targets (
@@ -137,131 +145,132 @@ def verify_password(password, salt, saved_hash):
 
 
 # ==========================================
-# DEVICE LOCALSTORAGE SESSION BRIDGE
+# PERSISTENT LOGIN SYSTEM (ONE-TIME LOGIN)
 # ==========================================
 
+COOKIE_NAME = "rise_up_auth_token"
 STORAGE_KEY = "rise_up_session_token"
 
 
-def sync_token_to_device(token):
+def _set_device_auth_storage(token):
+    """Writes a long-lived cookie + localStorage entry on top-level window if accessible."""
+    if token:
+        js_action = f"""
+            document.cookie = "{COOKIE_NAME}=" + encodeURIComponent({token!r}) + "; max-age=315360000; path=/; SameSite=Lax";
+            try {{ targetWin.localStorage.setItem("{STORAGE_KEY}", {token!r}); }} catch (e) {{}}
+        """
+    else:
+        js_action = f"""
+            document.cookie = "{COOKIE_NAME}=; max-age=0; path=/; SameSite=Lax";
+            try {{ targetWin.localStorage.removeItem("{STORAGE_KEY}"); }} catch (e) {{}}
+        """
+
     components.html(
         f"""
         <script>
         (function() {{
-            try {{
-                const key = "{STORAGE_KEY}";
-                const token = {token!r};
-                const parentWin = window.parent || window;
-                if (token) {{
-                    parentWin.localStorage.setItem(key, token);
-                    const url = new URL(parentWin.location.href);
-                    if (url.searchParams.get("session") !== token) {{
-                        url.searchParams.set("session", token);
-                        parentWin.history.replaceState({{}}, "", url.toString());
-                    }}
-                }} else {{
-                    parentWin.localStorage.removeItem(key);
-                    const url = new URL(parentWin.location.href);
-                    if (url.searchParams.has("session")) {{
-                        url.searchParams.delete("session");
-                        parentWin.history.replaceState({{}}, "", url.toString());
-                    }}
-                }}
-            }} catch (e) {{}}
+            const targets = [window.parent, window.top, window];
+            for (const targetWin of targets) {{
+                try {{
+                    if (!targetWin || !targetWin.document) continue;
+                    const document = targetWin.document;
+                    {js_action}
+                    break;
+                }} catch (e) {{}}
+            }}
         }})();
         </script>
         """,
         height=0,
     )
 
-
-def bootstrap_device_session():
-    """
-    On cold app reopen, if ?session= is missing from the URL,
-    read it from device localStorage and reload once with ?session=.
-    """
-    if st.query_params.get("session"):
-        return
-
-    if st.session_state.get("_checked_local_storage"):
-        return
-
-    st.session_state["_checked_local_storage"] = True
-
-    components.html(
-        f"""
-        <script>
-        (function() {{
-            try {{
-                const key = "{STORAGE_KEY}";
-                const parentWin = window.parent || window;
-                const saved = parentWin.localStorage.getItem(key);
-                const url = new URL(parentWin.location.href);
-                if (saved && url.searchParams.get("session") !== saved) {{
-                    url.searchParams.set("session", saved);
-                    parentWin.location.replace(url.toString());
-                }}
-            }} catch (e) {{}}
-        }})();
-        </script>
-        """,
-        height=0,
-    )
-
-
-# ==========================================
-# PERSISTENT SESSION HELPERS
-# ==========================================
 
 def create_persistent_session(user_id):
     token = secrets.token_urlsafe(32)
     conn = get_connection()
     cur = conn.cursor()
+    cur.execute("UPDATE auth_sessions SET active = 0 WHERE user_id = ?", (user_id,))
     cur.execute("""
-        INSERT INTO auth_sessions (token, user_id, created_at)
-        VALUES (?, ?, ?)
+        INSERT INTO auth_sessions (token, user_id, created_at, active)
+        VALUES (?, ?, ?, 1)
     """, (token, user_id, date.today().isoformat()))
     conn.commit()
     conn.close()
-    st.query_params["session"] = token
+
     st.session_state.session_token = token
+    st.query_params["session"] = token
+    _set_device_auth_storage(token)
     return token
 
 
 def restore_persistent_session():
-    token = st.query_params.get("session")
+    # 1. Check browser cookies (Streamlit 1.37+ native cookie access)
+    token = None
+    try:
+        token = st.context.cookies.get(COOKIE_NAME)
+    except Exception:
+        token = None
+
+    # 2. Fallback to query param
     if not token:
-        return None
+        token = st.query_params.get("session")
 
     conn = get_connection()
     cur = conn.cursor()
+
+    if token:
+        cur.execute("""
+            SELECT u.id, u.full_name, s.token
+            FROM auth_sessions s
+            JOIN users u ON u.id = s.user_id
+            WHERE s.token = ? AND s.active = 1
+        """, (token,))
+        row = cur.fetchone()
+        if row:
+            conn.close()
+            st.session_state.session_token = row[2]
+            return row[0], row[1]
+
+    # 3. Fallback for local/single-device installs where cookies/URL are wiped on reopen:
+    #    restore the most recently active logged-in session if not explicitly logged out.
     cur.execute("""
-        SELECT u.id, u.full_name
+        SELECT u.id, u.full_name, s.token
         FROM auth_sessions s
         JOIN users u ON u.id = s.user_id
-        WHERE s.token = ?
-    """, (token,))
-    row = cur.fetchone()
+        WHERE s.active = 1
+        ORDER BY s.rowid DESC
+        LIMIT 1
+    """)
+    fallback = cur.fetchone()
     conn.close()
-    if row:
-        st.session_state.session_token = token
-    return row
+
+    if fallback:
+        st.session_state.session_token = fallback[2]
+        return fallback[0], fallback[1]
+
+    return None
 
 
 def revoke_persistent_session():
-    token = st.query_params.get("session") or st.session_state.get("session_token")
+    token = st.session_state.get("session_token") or st.query_params.get("session")
+    user_id = st.session_state.get("user_id")
+
+    conn = get_connection()
+    cur = conn.cursor()
     if token:
-        conn = get_connection()
-        cur = conn.cursor()
-        cur.execute("DELETE FROM auth_sessions WHERE token = ?", (token,))
-        conn.commit()
-        conn.close()
+        cur.execute("UPDATE auth_sessions SET active = 0 WHERE token = ?", (token,))
+    if user_id:
+        cur.execute("UPDATE auth_sessions SET active = 0 WHERE user_id = ?", (user_id,))
+    conn.commit()
+    conn.close()
+
     try:
         del st.query_params["session"]
     except KeyError:
         pass
+
     st.session_state.session_token = None
-    st.session_state._checked_local_storage = False
+    _set_device_auth_storage(None)
 
 
 # ==========================================
@@ -278,7 +287,6 @@ if "session_token" not in st.session_state:
     st.session_state.session_token = None
 
 if st.session_state.user_id is None:
-    bootstrap_device_session()
     restored = restore_persistent_session()
     if restored:
         st.session_state.user_id, st.session_state.user_name = restored
@@ -440,7 +448,6 @@ def logout():
     revoke_persistent_session()
     st.session_state.user_id = None
     st.session_state.user_name = None
-    sync_token_to_device(None)
 
     st.rerun()
 
@@ -577,10 +584,6 @@ if st.session_state.user_id is None:
                         st.error(message)
 
     st.stop()
-
-
-# Keep device localStorage + URL synced whenever logged in.
-sync_token_to_device(st.session_state.session_token)
 
 
 # ==========================================
@@ -1087,133 +1090,4 @@ if yearly_total > 0:
         f"Yearly Achievement: {yearly_percentage:.1f}%"
     )
 
-    st.progress(yearly_percentage / 100)
-
-else:
-
-    st.info("No yearly records available.")
-
-
-# ==========================================
-# YEARLY MONTH-WISE CHART
-# ==========================================
-
-st.subheader("Yearly Month-wise Performance")
-
-yearly_month_data = execute_query("""
-    SELECT
-        CAST(substr(target_date, 6, 2) AS INTEGER),
-        SUM(points),
-        SUM(CASE WHEN done = 1 THEN points ELSE 0 END)
-    FROM targets
-    WHERE substr(target_date, 1, 4) = ?
-    AND user_id = ?
-    GROUP BY substr(target_date, 6, 2)
-    ORDER BY substr(target_date, 6, 2)
-""", (str(selected_year), user_id))
-
-
-if yearly_month_data:
-
-    month_names = [
-        "",
-        "Jan", "Feb", "Mar",
-        "Apr", "May", "Jun",
-        "Jul", "Aug", "Sep",
-        "Oct", "Nov", "Dec"
-    ]
-
-    yearly_chart = pd.DataFrame(
-        [
-            {
-                "Month": month_names[month],
-                "Total Points": total_points or 0,
-                "Earned Points": earned_points or 0
-            }
-            for month, total_points, earned_points
-            in yearly_month_data
-        ]
-    )
-
-    st.bar_chart(
-        yearly_chart.set_index("Month")
-    )
-
-else:
-
-    st.info("No yearly chart data available.")
-
-
-# ==========================================
-# COMPLETE TARGET HISTORY
-# ==========================================
-
-st.divider()
-
-st.header("📚 Complete Target History")
-
-all_history = execute_query("""
-    SELECT
-        target_date,
-        name,
-        points,
-        done
-    FROM targets
-    WHERE user_id = ?
-    ORDER BY target_date DESC, id DESC
-""", (user_id,))
-
-
-if all_history:
-
-    history_df = pd.DataFrame(
-        all_history,
-        columns=[
-            "Date",
-            "Target",
-            "Points",
-            "Completed"
-        ]
-    )
-
-    history_df["Completed"] = history_df[
-        "Completed"
-    ].apply(
-        lambda x: "Yes" if x else "No"
-    )
-
-    st.dataframe(
-        history_df,
-        use_container_width=True,
-        hide_index=True
-    )
-
-    st.download_button(
-        "📥 Download My History (CSV)",
-        history_df.to_csv(index=False).encode("utf-8"),
-        file_name="rise_up_my_history.csv",
-        mime="text/csv"
-    )
-
-else:
-
-    st.info("Your target history is empty.")
-
-
-# ===================================================
-# FOOTER
-# ===================================================
-
-st.divider()
-
-st.markdown("""
-<div style="text-align:center; padding:20px;">
-
-<h3>Believe in Yourself. RISE UP! 🚀</h3>
-
-<p style="color:#38bdf8;">
-Your goals. Your discipline. Your success.
-</p>
-
-</div>
-""", unsafe_allow_html=True)
+    st.progress(yearly_percentage / 1
