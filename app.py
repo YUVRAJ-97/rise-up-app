@@ -215,38 +215,24 @@ def restore_persistent_session():
     if not token:
         token = st.query_params.get("session")
 
+    if not token:
+        return None
+
     conn = get_connection()
     cur = conn.cursor()
-
-    if token:
-        cur.execute("""
-            SELECT u.id, u.full_name, s.token
-            FROM auth_sessions s
-            JOIN users u ON u.id = s.user_id
-            WHERE s.token = ? AND s.active = 1
-        """, (token,))
-        row = cur.fetchone()
-        if row:
-            conn.close()
-            st.session_state.session_token = row[2]
-            return row[0], row[1]
-
-    # 3. Fallback for local/single-device installs where cookies/URL are wiped on reopen:
-    #    restore the most recently active logged-in session if not explicitly logged out.
     cur.execute("""
         SELECT u.id, u.full_name, s.token
         FROM auth_sessions s
         JOIN users u ON u.id = s.user_id
-        WHERE s.active = 1
-        ORDER BY s.rowid DESC
-        LIMIT 1
-    """)
-    fallback = cur.fetchone()
+        WHERE s.token = ? AND s.active = 1
+    """, (token,))
+    row = cur.fetchone()
     conn.close()
 
-    if fallback:
-        st.session_state.session_token = fallback[2]
-        return fallback[0], fallback[1]
+    if row:
+        st.session_state.session_token = row[2]
+        st.query_params["session"] = row[2]
+        return row[0], row[1]
 
     return None
 
@@ -847,7 +833,7 @@ if total > 0:
         f"{percentage:.1f}%"
     )
 
-    st.progress(percentage / 100)
+    st.progress(min(max(percentage / 100, 0.0), 1.0))
 
     st.write(
         f"Completed Tasks: {completed}/{len(tasks)}"
@@ -972,7 +958,7 @@ if monthly_total > 0:
         f"Monthly Achievement: {monthly_percentage:.1f}%"
     )
 
-    st.progress(monthly_percentage / 100)
+    st.progress(min(max(monthly_percentage / 100, 0.0), 1.0))
 
 else:
 
@@ -1090,4 +1076,133 @@ if yearly_total > 0:
         f"Yearly Achievement: {yearly_percentage:.1f}%"
     )
 
-    st.progress(yearly_percentage / 1
+    st.progress(min(max(yearly_percentage / 100, 0.0), 1.0))
+
+else:
+
+    st.info("No yearly records available.")
+
+
+# ==========================================
+# YEARLY MONTH-WISE CHART
+# ==========================================
+
+st.subheader("Yearly Month-wise Performance")
+
+yearly_month_data = execute_query("""
+    SELECT
+        CAST(substr(target_date, 6, 2) AS INTEGER),
+        SUM(points),
+        SUM(CASE WHEN done = 1 THEN points ELSE 0 END)
+    FROM targets
+    WHERE substr(target_date, 1, 4) = ?
+    AND user_id = ?
+    GROUP BY substr(target_date, 6, 2)
+    ORDER BY substr(target_date, 6, 2)
+""", (str(selected_year), user_id))
+
+
+if yearly_month_data:
+
+    month_names = [
+        "",
+        "Jan", "Feb", "Mar",
+        "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep",
+        "Oct", "Nov", "Dec"
+    ]
+
+    yearly_chart = pd.DataFrame(
+        [
+            {
+                "Month": month_names[month],
+                "Total Points": total_points or 0,
+                "Earned Points": earned_points or 0
+            }
+            for month, total_points, earned_points
+            in yearly_month_data
+        ]
+    )
+
+    st.bar_chart(
+        yearly_chart.set_index("Month")
+    )
+
+else:
+
+    st.info("No yearly chart data available.")
+
+
+# ==========================================
+# COMPLETE TARGET HISTORY
+# ==========================================
+
+st.divider()
+
+st.header("📚 Complete Target History")
+
+all_history = execute_query("""
+    SELECT
+        target_date,
+        name,
+        points,
+        done
+    FROM targets
+    WHERE user_id = ?
+    ORDER BY target_date DESC, id DESC
+""", (user_id,))
+
+
+if all_history:
+
+    history_df = pd.DataFrame(
+        all_history,
+        columns=[
+            "Date",
+            "Target",
+            "Points",
+            "Completed"
+        ]
+    )
+
+    history_df["Completed"] = history_df[
+        "Completed"
+    ].apply(
+        lambda x: "Yes" if x else "No"
+    )
+
+    st.dataframe(
+        history_df,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.download_button(
+        "📥 Download My History (CSV)",
+        history_df.to_csv(index=False).encode("utf-8"),
+        file_name="rise_up_my_history.csv",
+        mime="text/csv"
+    )
+
+else:
+
+    st.info("Your target history is empty.")
+
+
+# ===================================================
+# FOOTER
+# ===================================================
+
+st.divider()
+
+st.markdown("""
+<div style="text-align:center; padding:20px;">
+
+<h3>Believe in Yourself. RISE UP! 🚀</h3>
+
+<p style="color:#38bdf8;">
+Your goals. Your discipline. Your success.
+</p>
+
+</div>
+""", unsafe_allow_html=True)
