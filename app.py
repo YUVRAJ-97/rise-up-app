@@ -1303,4 +1303,3 @@ Your goals. Your discipline. Your success.
 
 </div>
 """, unsafe_allow_html=True)
-```[cite: 1]
