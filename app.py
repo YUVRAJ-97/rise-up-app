@@ -9,8 +9,16 @@ import os
 import shutil
 import tempfile
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+
+def get_app_today():
+    try:
+        return datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    except Exception:
+        return date.today()
 
 
 # ==========================================
@@ -121,7 +129,7 @@ def init_database():
         UPDATE targets
         SET target_date = ?
         WHERE target_date IS NULL
-    """, (date.today().isoformat(),))
+    """, (get_app_today().isoformat(),))
 
     conn.commit()
     conn.close()
@@ -265,7 +273,7 @@ def create_persistent_session(user_id):
     cur.execute("""
         INSERT INTO auth_sessions (token, user_id, created_at, active)
         VALUES (?, ?, ?, 1)
-    """, (token, user_id, date.today().isoformat()))
+    """, (token, user_id, get_app_today().isoformat()))
     conn.commit()
     conn.close()
 
@@ -435,7 +443,7 @@ def register_user(name, email, password):
             email.strip().lower(),
             salt,
             password_hash,
-            date.today().isoformat()
+            get_app_today().isoformat()
         ))
 
         user_id = cur.lastrowid
@@ -657,7 +665,7 @@ if st.session_state.user_id is None:
 user_id = st.session_state.user_id
 user_name = st.session_state.user_name
 
-today = date.today()
+today = get_app_today()
 today_string = today.isoformat()
 tomorrow = today + timedelta(days=1)
 tomorrow_string = tomorrow.isoformat()
